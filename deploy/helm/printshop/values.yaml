@@ -1,0 +1,25 @@
+# Deliberately separate from every photo application resource.
+existingSecret: printshop-secrets
+
+apiImage:
+  repository: ghcr.io/cbellee/printshop-api
+  tag: "" # Required: a published sha-<commit> tag, never a floating latest tag.
+  pullPolicy: IfNotPresent
+spaImage:
+  repository: ghcr.io/cbellee/printshop-spa
+  tag: "" # Required: the independently published frontend sha-<commit> tag.
+  pullPolicy: IfNotPresent
+
+storageClass: local-path
+postgres:
+  image: postgres:17-alpine
+  storage: 5Gi
+rabbitmq:
+  image: rabbitmq:4-management-alpine
+  storage: 2Gi
+
+gateway:
+  enabled: false
+  className: cilium
+  hostname: printshop.internal.example
+  issuerName: "" # Existing cert-manager ClusterIssuer; required when enabled.

@@ -1,0 +1,76 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Unit tests and static checks
+        run: |
+          test -z "$(gofmt -l cmd internal)"
+          go vet ./...
+          go test -race ./...
+      - uses: azure/setup-helm@v4
+      - name: Validate isolated Helm chart
+        run: |
+          helm lint deploy/helm/printshop -n printshop --set apiImage.tag=test --set spaImage.tag=test
+          helm template printshop deploy/helm/printshop -n printshop --set apiImage.tag=test --set spaImage.tag=test --set gateway.enabled=true --set gateway.issuerName=test-issuer > /tmp/printshop.yaml
+          if helm template printshop deploy/helm/printshop -n photo --set apiImage.tag=test --set spaImage.tag=test; then
+            echo "Chart accepted the wrong namespace" >&2
+            exit 1
+          fi
+      - name: Check out the independent storefront
+        uses: actions/checkout@v4
+        with:
+          repository: cbellee/printshop-spa
+          path: storefront
+      - name: Full-stack integration
+        run: |
+          mv storefront ../printshop-spa
+          sh scripts/init-local.sh
+          docker compose build api spa
+          docker compose up -d --wait --wait-timeout 180
+          python3 scripts/smoke.py
+          docker compose stop api inventory payments projector spa
+          set -a
+          . ./.env
+          set +a
+          PRINTSHOP_INTEGRATION=1 go test -race -count=1 ./internal/shop
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail=80
+      - name: Stop test resources
+        if: always()
+        run: docker compose down
+
+  image:
+    needs: verify
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/cbellee/printshop-api:sha-${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/cbellee/printshop-api

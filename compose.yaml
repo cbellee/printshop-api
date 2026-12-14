@@ -1,0 +1,107 @@
+name: printshop-lab
+
+x-service: &service
+  image: printshop-api:local
+  build: .
+  restart: unless-stopped
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  depends_on:
+    postgres:
+      condition: service_healthy
+    rabbitmq:
+      condition: service_healthy
+
+x-environment: &environment
+  AMQP_URL: amqp://printshop:${RABBITMQ_PASSWORD:?Run scripts/init-local.sh}@rabbitmq:5672/
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    user: "70:70"
+    environment:
+      POSTGRES_USER: printshop_admin
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/init-local.sh}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?Run scripts/init-local.sh}
+      INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?Run scripts/init-local.sh}
+      PAYMENTS_DB_PASSWORD: ${PAYMENTS_DB_PASSWORD:?Run scripts/init-local.sh}
+      PROJECTOR_DB_PASSWORD: ${PROJECTOR_DB_PASSWORD:?Run scripts/init-local.sh}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./deploy/helm/printshop/files/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    ports:
+      - "127.0.0.1:15439:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U printshop_admin -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: printshop
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Run scripts/init-local.sh}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:15679:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  api:
+    <<: *service
+    environment:
+      <<: *environment
+      ROLE: api
+      DATABASE_URL: postgres://printshop_api:${API_DB_PASSWORD}@postgres:5432/printshop_api?sslmode=disable
+    ports:
+      - "127.0.0.1:18081:8080"
+
+  inventory:
+    <<: *service
+    environment:
+      <<: *environment
+      ROLE: inventory
+      DATABASE_URL: postgres://printshop_inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/printshop_inventory?sslmode=disable
+
+  payments:
+    <<: *service
+    environment:
+      <<: *environment
+      ROLE: payments
+      DATABASE_URL: postgres://printshop_payments:${PAYMENTS_DB_PASSWORD}@postgres:5432/printshop_payments?sslmode=disable
+
+  projector:
+    <<: *service
+    environment:
+      <<: *environment
+      ROLE: projector
+      DATABASE_URL: postgres://printshop_projector:${PROJECTOR_DB_PASSWORD}@postgres:5432/printshop_projector?sslmode=disable
+    ports:
+      - "127.0.0.1:18082:8080"
+
+  spa:
+    image: printshop-spa:local
+    build: ../printshop-spa
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    ports:
+      - "127.0.0.1:18080:8080"
+    depends_on:
+      - api
+      - projector
+
+volumes:
+  postgres-data:
+  rabbitmq-data:

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: printshop
+description: Isolated Printshop ordering patterns lab, including its own PostgreSQL and RabbitMQ
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

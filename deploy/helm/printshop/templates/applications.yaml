@@ -1,0 +1,115 @@
+{{- if ne .Release.Namespace "printshop" }}
+{{- fail "Install only into the dedicated printshop namespace; existing app namespaces must not be used." }}
+{{- end }}
+{{- $apiTag := required "apiImage.tag must identify a published image" .Values.apiImage.tag }}
+{{- $spaTag := required "spaImage.tag must identify a published image" .Values.spaImage.tag }}
+{{- range $role := list "api" "inventory" "payments" "projector" "spa" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $role }}
+  labels:
+    app.kubernetes.io/part-of: printshop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $role }}
+      app.kubernetes.io/part-of: printshop
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $role }}
+        app.kubernetes.io/part-of: printshop
+      {{- if ne $role "spa" }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ if eq $role "spa" }}101{{ else }}65532{{ end }}
+        runAsGroup: {{ if eq $role "spa" }}101{{ else }}65532{{ end }}
+        fsGroup: {{ if eq $role "spa" }}101{{ else }}65532{{ end }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $role }}
+          {{- if eq $role "spa" }}
+          image: "{{ $.Values.spaImage.repository }}:{{ $spaTag }}"
+          imagePullPolicy: {{ $.Values.spaImage.pullPolicy }}
+          {{- else }}
+          image: "{{ $.Values.apiImage.repository }}:{{ $apiTag }}"
+          imagePullPolicy: {{ $.Values.apiImage.pullPolicy }}
+          env:
+            - name: ROLE
+              value: {{ $role }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.existingSecret }}
+                  key: {{ upper $role }}_DATABASE_URL
+            - name: AMQP_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.existingSecret }}
+                  key: AMQP_URL
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            httpGet:
+              path: {{ if eq $role "spa" }}/healthz{{ else }}/readyz{{ end }}
+              port: http
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          {{- if eq $role "spa" }}
+          volumeMounts:
+            - name: temporary
+              mountPath: /tmp
+      volumes:
+        - name: temporary
+          emptyDir:
+            sizeLimit: 64Mi
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $role }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $role }}
+    app.kubernetes.io/part-of: printshop
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}
